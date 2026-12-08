@@ -65,6 +65,9 @@ ClipHatch 走 Tailscale，TierHatch 走 EasyTier，两者端口与前缀都错�
 ./tools/build-installer.ps1         # Windows
 ```
 
+不想装环境就直接推标签：`git tag v1.0.2 && git push --tags`，GitHub Actions 会构建并把安装包挂到同名 Release 上。
+流程见 `.github/workflows/build.yml`，也可以在 Actions 页面手动触发，只产 artifact。
+
 产物在 `out/TierHatch-1.0.0-win-x64-setup.exe`。脚本从 EasyTier 官方 release 取回指定版本的
 `easytier-core.exe`、`easytier-cli.exe`、`wintun.dll` 等运行必需文件，逐个比对 SHA256；版本或哈希不符会直接失败，
 不会产出"本地能跑、别人装不上"的包。
