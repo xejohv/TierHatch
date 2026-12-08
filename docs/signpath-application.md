@@ -10,7 +10,7 @@
 - License: MIT（仓库根目录 `LICENSE`，已在仓库中）
 - Project type: 个人开源项目，非商业，无付费版本、无公司主体
 - Artifact: Windows NSIS installer（`.exe`），一个主程序 + 一个安装包
-- Build system: GitHub Actions（`.github/workflows/build.yml`，模板见 `docs/ci-build.yml`）
+- Build system: GitHub Actions（`.github/workflows/build.yml`）
 
 ## 描述（可直接粘贴，英文）
 

@@ -1,0 +1,48 @@
+name: build
+
+# 推版本标签就出一个可下载的安装包，并自动挂到同名的 Release 上。
+# 也可以在 Actions 页面手动 Run workflow（只产 artifact，不建 Release）。
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  installer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: 安装 NSIS
+        run: sudo apt-get update && sudo apt-get install -y nsis unzip
+
+      - name: 构建安装包
+        run: ./tools/build-installer.sh
+
+      - name: 记录校验和
+        run: sha256sum out/*win-x64-setup.exe | tee out/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TierHatch-installer
+          path: |
+            out/*win-x64-setup.exe
+            out/SHA256SUMS.txt
+
+      - name: 附加到 Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/*win-x64-setup.exe
+            out/SHA256SUMS.txt
+          body_path: release-notes.md
+          fail_on_unmatched_files: true
