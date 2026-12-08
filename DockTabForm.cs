@@ -41,9 +41,11 @@ internal sealed class DockTabForm : Form
     private int expandedLeft;
     private int collapsedLeft;
     private readonly System.Windows.Forms.Timer glideTimer = new() { Interval = 15 };
-    // 滑出后窗口会离开指针原来的位置，MouseLeave 不一定来；用低频巡检兜住，
-    // 否则会一直停在展开状态。
-    private readonly System.Windows.Forms.Timer hoverWatch = new() { Interval = 60 };
+    // 滑出后窗口会离开指针原来的位置，MouseLeave 不一定来；巡检兜住，否则会一直停在展开状态。
+    // 折叠态窗口只有 SliverWidth 像素落在屏内，MouseEnter 的命中面太小，"扫过去"基本取不到，
+    // 真正的触发表其实是这里的巡检：60ms 一次，快速划过（15px 只要十几毫秒）常常整段被跳过，
+    // 表现就是"鼠标明明扫过，它没动"。提到 25ms（40Hz），单次只做一次坐标换算和矩形包含，不构成负担。
+    private readonly System.Windows.Forms.Timer hoverWatch = new() { Interval = 25 };
     private const int SliverWidth = 7;
     // 设计尺寸（96 DPI）与运行尺寸：高 DPI 下 ClientSize、图标、折叠宽度都要按比例放大，
     // 否则 PerMonitorV2 声明之后窗口仍然是 46 像素，图标却按 1.25 倍字体放大，显得挤。
@@ -51,7 +53,7 @@ internal sealed class DockTabForm : Form
     private int tabWidth = TabWidth;
     private int tabHeight = TabHeight;
     private int sliverWidth = SliverWidth;
-    private const int GlideMs = 220;
+    private const int GlideMs = 180;
     private long glideStartedAt;
     private int glideFromX;
     private int glideToX;
@@ -307,9 +309,12 @@ internal sealed class DockTabForm : Form
         var local = PointToClient(pointer);
         if (!hovered)
         {
-            // 折叠时窗口只有一条窄边露在屏内，指针擦边而过未必触发 MouseEnter，向外放宽几像素。
-            var hot = new Rectangle(-Dpi.Px(scale, 8), 0,
-                sliverWidth + Dpi.Px(scale, 12), Height);
+            // 折叠时窗口只有一条窄边露在屏内，指针擦边而过未必触发 MouseEnter。
+            // 触发带取屏内 21px（客户区 -14..+7），比窗口实际露出的 7px 宽出两倍：
+            // 贴边时手不会精确停在 7px 里，容差太小就会"看着到了却没反应"。
+            // 再宽就会盖住桌面右缘的滚动条和关闭按钮，所以到此为止。
+            var hot = new Rectangle(-Dpi.Px(scale, 14), 0,
+                sliverWidth + Dpi.Px(scale, 21), Height);
             if (hot.Contains(local))
             {
                 SetHover(true);
