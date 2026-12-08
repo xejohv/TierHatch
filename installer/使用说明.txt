@@ -1,0 +1,122 @@
+TierHatch 使用说明
+
+一、装了什么
+
+  C:\Program Files\TierHatch\TierHatch.exe        主程序（单文件，内置 .NET 8 运行时）
+  C:\Program Files\TierHatch\EasyTier\           组网内核 easytier-core.exe / easytier-cli.exe 及驱动
+  C:\Program Files\TierHatch\Assets\             图标
+
+  与 ClipHatch 不同，本程序不注册 Windows 服务，也不建计划任务。
+  easytier-core.exe 由主程序作为子进程拉起，主程序退出它也跟着退出。
+
+二、第一次使用（两台设备为例）
+
+  不需要注册账号，也没有需要手填的设置项。首次启动时程序会自动生成一套组网身份
+  （网络名 + 网络密钥 + 本机虚拟 IP），写入 %APPDATA%\TierHatch\easytier.json。
+
+  在 A 机上：
+
+    1. 右键托盘图标 →「一键复制连接信息」。
+       剪贴板里会得到一条 tierhatch:// 开头的串，组网参数和通道密码都在里面。
+
+  在 B 机上：
+
+    2. 右键托盘图标 →「从连接信息导入…」，把刚才那串粘进去。
+       组网参数和通道密码会一次性写入，确认后自动开始组网。
+
+  此时 B 机会自动使用与 A 机同网段、不同尾号的虚拟 IP（主机位加一），不需要手填。
+
+  想看自己的网络名和密钥：右键托盘图标 → EasyTier → 组网信息。
+  这几项合起来就是进网凭据，也是全套身份——不要发到公开场合。
+
+  想给另一批设备单独组一个网：退出程序，删掉 %APPDATA%\TierHatch\easytier.json，
+  再启动会重新生成一套（此前发出去的连接信息随之失效）。
+
+三、组网方式（三种，按场景选）
+
+  右键托盘图标 → EasyTier → 组网方式。选完会立刻按新方式生效。
+
+  · 自动判断（默认）
+
+      本机已经有一块 EasyTier 虚拟网卡，或者有别的 EasyTier 实例在跑，
+      就复用它，不再自己起内核；否则启动内置的那个。多数情况选这个即可。
+
+  · 使用内置 EasyTier
+
+      不管本机有没有别的 EasyTier，都自己起一个。
+      本机第一次组网、或者想和已有那套网络彻底分开时选这个。
+
+  · 复用系统已有组网
+
+      TierHatch 完全不碰 EasyTier：不起进程、不建虚拟网卡、不改路由表。
+      适用下面几种情况，本质都是"网已经建好了，不必再建一次"：
+
+        a) 家里路由器已经在跑 EasyTier 并代理了本网段
+           （启动参数里带 -n 192.168.1.0/24 这类子网代理），
+           本机通过默认网关就能到达虚拟网。
+        b) 本机装着 EasyTier 官方 GUI 或系统服务，已经连着一个网络。
+        c) 公司网关已经把虚拟网打进内网。
+
+      这个模式下界面显示"外部路由"，连接信息里只有通道地址和密码，
+      不含网络名与密钥——网是别人建的，把本机身份抄给对方没有意义。
+
+  两个方向的连接信息会自动匹配：
+  外部模式分享出来的码不带组网参数，对端导入时会自动切到外部模式，不用手选。
+
+  一个前提必须满足（路由器方案）：
+  路由器那台机器要开 IP 转发（net.ipv4.ip_forward=1），并对
+  "局域网 → 虚拟网"的流量做 MASQUERADE，或在终端上加一条静态路由指向它。
+  少了这一步，办公室能访问家里设备，反过来却不通。
+
+四、关于 EasyTier
+
+  没有账号，也不需要登录授权。组网凭据就是「网络名 + 网络密钥」这两个字符串，
+  谁拿到谁就能进网。所以连接信息等同于一把钥匙，不要发到公开场合。
+
+  默认使用三个社区共享节点做节点发现与中继：
+    tcp://easytier.weiai.org.cn:11010
+    tcp://et1.fuis.top:11010
+    tcp://183.230.36.171:11010
+  官方早期的 public.easytier.cn 已停止解析，写了也连不上，别再用。
+  如果 P2P 打洞成功，数据走直连；打洞失败时才经由共享节点转发。
+
+  虚拟网段默认 10.241.0.0/24，刻意避开了 10.0、10.1 这类企业内网常见段。
+  如果仍与本机网络冲突，改 %APPDATA%\TierHatch\easytier.json 里的 Subnet 与 Ipv4 两项，
+  重启程序生效（这一项没有做图形界面，只能改文件）。
+
+  TUN 模式需要管理员权限创建虚拟网卡。首次运行若提示组网失败，
+  请确认安装时允许了驱动安装；若拿不到管理员权限，
+  可把 easytier.json 里的 NoTun 改成 true，改用无 TUN 模式（不需要管理员权限）。
+
+五、数据放在哪
+
+  %APPDATA%\TierHatch\config.json        设备 ID、角色、对端地址、接收目录
+  %APPDATA%\TierHatch\easytier.json      网络名、网络密钥、共享节点、本机虚拟 IP
+  %APPDATA%\TierHatch\log\tierhatch.log   运行日志
+  %APPDATA%\TierHatch\dock.json          悬浮条停在哪
+  %APPDATA%\TierHatch\Received\          文本通道里的图片落盘处
+  %LOCALAPPDATA%\TierHatch\cache\        投送来的文件先落这里，领走后清空
+
+  TierHatch 与 ClipHatch 可以同时安装，数据目录互不相干：
+  TierHatch 用 %APPDATA%\TierHatch，ClipHatch 仍用 %APPDATA%\ClipHatch。
+  两代的连接信息前缀不同（tierhatch:// 与 cliphatch://），互相粘贴会明确提示，
+  不会静默连错。
+
+六、排障
+
+  组网没起来：
+    1. 右键托盘图标，看 EasyTier 那一行的状态。
+    2. 查看 %APPDATA%\TierHatch\log\tierhatch.log。
+    3. 手动执行一次以看真实报错：
+       "C:\Program Files\TierHatch\EasyTier\easytier-core.exe" --network-name 你的网络名 ^
+         --network-secret 你的密钥 -i 10.241.0.X
+
+  两台设备互相 ping 不通：
+    多半是防火墙拦了虚拟网卡。允许 easytier-core.exe 的入站，或临时关闭防火墙验证。
+
+七、卸载
+
+  开始菜单 →「卸载 TierHatch」，或直接运行 C:\Program Files\TierHatch\uninstall.exe。
+
+  %APPDATA%\TierHatch 与 %LOCALAPPDATA%\TierHatch\cache 不动，
+  配置、日志与没领走的文件都保留。

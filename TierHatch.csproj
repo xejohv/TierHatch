@@ -1,0 +1,45 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationIcon>Assets\tierhatch.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AssemblyName>TierHatch</AssemblyName>
+    <Version>1.0.0</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
+    <InformationalVersion>1.0.0</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <AssemblyTitle>TierHatch</AssemblyTitle>
+    <Description>EasyTier 与剪贴板/文件同步的一体化客户端。</Description>
+    <Company>qiudaomao</Company>
+    <Product>TierHatch</Product>
+    <Copyright>Copyright (c) 2026 qiudaomao</Copyright>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- 协议文件已随仓库携带（Protocol/，来源与版本见 Protocol/PROVENANCE.md）； -->
+    <!-- 默认指向仓库内副本，可用 -p:SharedSourceDir=<绝对目录> 临时指向上游工作树做对比。 -->
+    <SharedSourceDir Condition="'$(SharedSourceDir)'==''">$(MSBuildThisFileDirectory)Protocol</SharedSourceDir>
+    <SharedSourceFile>$(SharedSourceDir)\SecureInputProtocol.cs</SharedSourceFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Content Include="Assets\tierhatch.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <EmbeddedResource Include="Assets\dock.ico" />
+    <!-- SDK 默认会通配 Protocol\*.cs，这里先移除再以固定 Link 路径引入，避免重复编译。 -->
+    <Compile Remove="Protocol\SecureInputProtocol.cs" />
+    <Compile Include="$(SharedSourceFile)" Link="WindowsInput\SecureInputProtocol.cs" />
+  </ItemGroup>
+
+  <Target Name="CheckSharedSource" BeforeTargets="CoreCompile">
+    <Error Condition="!Exists('$(SharedSourceFile)')" Text="找不到协议文件 $(SharedSourceFile)。仓库内副本应位于 Protocol\SecureInputProtocol.cs；若被误删，用 tools\sync-protocol.ps1 从上游重新拉取，或 -p:SharedSourceDir=&lt;绝对目录&gt; 指定位置。" />
+  </Target>
+
+  <ItemGroup>
+    <PackageReference Include="NetSparkleUpdater.UI.WinForms.NetCore" Version="3.1.0" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,9 @@
+bin/
+obj/
+out/
+stage/
+*.user
+config.json
+*.log
+*.zip
+*.msi
