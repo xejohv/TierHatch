@@ -32,7 +32,46 @@ internal static class NetworkAddress
 
     public static string HostAddress()
     {
-        return LocalLanIPv4Address() ?? Dns.GetHostName();
+        var lan = NormalizeHost(LocalLanIPv4Address());
+        return lan.Length > 0 ? lan : Dns.GetHostName();
+    }
+
+    /// <summary>
+    /// 主机名的规范形：去掉 scheme、CIDR 前缀长度和查询串，只留能直接拼进 URL 的部分。
+    /// 连接码里经常混进 <c>10.241.0.244/24</c> 这种写法——EasyTier 那边报地址习惯带前缀，
+    /// 直接拼成 <c>ws://10.241.0.244/24:8788/</c> 会被 Uri 解析成"主机 10.241.0.244 + 路径 /24:8788"，
+    /// 端口悄悄回落成 80，于是永远连不上、状态永远停在"正在连接"。
+    /// </summary>
+    public static string NormalizeHost(string? host)
+    {
+        var text = host?.Trim() ?? "";
+        if (text.Length == 0)
+        {
+            return "";
+        }
+
+        foreach (var scheme in new[] { "wss://", "ws://", "https://", "http://", "tcp://", "udp://" })
+        {
+            if (text.StartsWith(scheme, StringComparison.OrdinalIgnoreCase))
+            {
+                text = text[scheme.Length..];
+                break;
+            }
+        }
+
+        var slash = text.IndexOf('/');
+        if (slash > 0)
+        {
+            text = text[..slash];
+        }
+
+        var query = text.IndexOfAny(['?', '#']);
+        if (query > 0)
+        {
+            text = text[..query];
+        }
+
+        return text.Trim();
     }
 
     public static string ServerAddress(int port)
@@ -61,7 +100,9 @@ internal static class NetworkAddress
     /// </summary>
     public static void SetPreferredHost(string? ip)
     {
-        var trimmed = ip?.Trim();
+        // 这里收到的可能是"10.241.0.244/24"这种带前缀的写法，规范成纯地址再存：
+        // 它会一路走到连接码和 Socket 里，带前缀等于连不上。
+        var trimmed = NormalizeHost(ip);
         if (string.IsNullOrEmpty(trimmed))
         {
             return;

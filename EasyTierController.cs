@@ -466,7 +466,14 @@ internal sealed class EasyTierController
         lastKick = DateTime.UtcNow;
         if (RpcAlive())
         {
-            return;
+            // 端口通了，但可能是上一次运行留下的内核：句柄不在自己手里，看门狗也不会管它。
+            // 收回来重开一个，否则整台机器只是"看起来在组网"，出了问题没人负责。
+            if (coreProcess is { HasExited: false } || !TryReclaimOrphanCore())
+            {
+                return;
+            }
+
+            Trace("backend: orphan core reclaimed");
         }
 
         if (!Config.IsUsable)
@@ -551,6 +558,14 @@ internal sealed class EasyTierController
 
     private void StartCore()
     {
+        // 上一次运行可能留下孤儿内核：本程序退出了，easytier-core 还在跑，TUN 网卡也还在。
+        // 它占着 15888 与网卡，会让下面的 ResolveMode 把自己判成"复用系统已有组网"而彻底放手。
+        // 所以在落定组网方式之前，先把属于自己的那个回收掉。
+        if (RpcAlive() && coreProcess is not { HasExited: false } && TryReclaimOrphanCore())
+        {
+            Trace("start: orphan core reclaimed before mode resolve");
+        }
+
         EffectiveMode = ResolveMode();
 
         if (EffectiveMode == NetworkMode.External)
@@ -671,6 +686,105 @@ internal sealed class EasyTierController
     // ---------- 自愈 ----------
 
     /// <summary>
+    /// 回收孤儿内核：占着 RPC 端口、但进程句柄不在本程序手里的 easytier-core。
+    /// 只在可执行文件路径与本安装目录一致时才动手——本机若装了官方 EasyTier，
+    /// 那是别人的网，杀了等于替别人断网。
+    /// </summary>
+    private bool TryReclaimOrphanCore()
+    {
+        try
+        {
+            var pid = RpcOwnerPid();
+            if (pid <= 0)
+            {
+                return false;
+            }
+
+            using var proc = Process.GetProcessById(pid);
+            var path = proc.MainModule?.FileName;
+            if (string.IsNullOrEmpty(path))
+            {
+                return false;
+            }
+
+            var expected = Exe("easytier-core.exe");
+            if (!string.Equals(Path.GetFullPath(path), Path.GetFullPath(expected), StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            Trace($"reclaim: killing orphan core pid={pid}");
+            proc.Kill(entireProcessTree: true);
+            proc.WaitForExit(5000);
+            coreProcess = null;
+
+            // 这颗内核本来就是本程序拉起来的，接下来归自己管。
+            // 不设这个标记，下面 ResolveMode 会被它残留的虚拟网卡骗成 External 而直接放手。
+            coreOwnedOnce = true;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Trace("reclaim failed: " + ex.Message);
+            return false;
+        }
+    }
+
+    /// <summary>找出监听 RPC 端口的进程号。0 表示没找到。</summary>
+    private int RpcOwnerPid()
+    {
+        try
+        {
+            var info = new ProcessStartInfo("netstat", "-ano -p TCP")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true
+            };
+            using var proc = Process.Start(info);
+            if (proc is null)
+            {
+                return 0;
+            }
+
+            var output = proc.StandardOutput.ReadToEnd();
+            proc.WaitForExit(4000);
+
+            var needle = ":" + RpcPort;
+            foreach (var line in output.Split('\n'))
+            {
+                var text = line.Trim();
+                if (!text.Contains("LISTENING", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var parts = text.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length < 5)
+                {
+                    continue;
+                }
+
+                if (!parts[1].EndsWith(needle, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (int.TryParse(parts[^1], out var pid))
+                {
+                    return pid;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Trace("rpc owner lookup failed: " + ex.Message);
+        }
+
+        return 0;
+    }
+
+    /// <summary>
     /// 内核保活。easytier-core 是普通子进程，会被内存压力、系统更新、休眠唤醒杀掉，
     /// 而它一死整机就永久脱离组网——用户不会知道，只会觉得"这台机器连不上"。
     /// 每 5 秒看一眼，没了就按退避拉起来。
@@ -707,8 +821,9 @@ internal sealed class EasyTierController
                 return;
             }
 
-            // 端口被别人的 EasyTier 占着，那不是我们的节点，不该抢。
-            if (RpcAlive())
+            // 端口被别人的 EasyTier 占着，那不是我们的节点，不该抢；
+// 但如果占着的是本目录里的孤儿内核，就收回来继续往下重启。
+            if (RpcAlive() && !TryReclaimOrphanCore())
             {
                 return;
             }

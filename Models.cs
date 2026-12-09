@@ -218,7 +218,9 @@ internal sealed class AppConfig
 
     public void Normalize()
     {
-        Host = Host?.Trim() ?? "";
+        // Host 可能是老版本写下的 "10.241.0.244/24"：带前缀拼进 ws:// 会被当成路径，
+        // 端口回落 80，客户端永远连不上。每次加载都过一遍规范化，旧配置自动修好。
+        Host = NetworkAddress.NormalizeHost(Host);
         Port = Math.Clamp(Port, 1, 65_535);
         ControlDeviceId = string.IsNullOrWhiteSpace(ControlDeviceId) ? null : ControlDeviceId.Trim();
         ReceiveDirectory = ReceiveDirectory?.Trim() ?? "";

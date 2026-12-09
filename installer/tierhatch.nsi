@@ -9,7 +9,7 @@ Unicode true
 ; 所以这里只需要把二进制放到位，其余交给程序自己管理。
 
 !define APPNAME "TierHatch"
-!define VERSION "1.0.4"
+!define VERSION "1.0.7"
 !define PUBLISHER "TierHatch"
 
 Name "${APPNAME}"
@@ -19,7 +19,7 @@ InstallDirRegKey HKLM "Software\${APPNAME}" "InstallDir"
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
 
-VIProductVersion "1.0.4.0"
+VIProductVersion "1.0.7.0"
 VIAddVersionKey "ProductName" "${APPNAME}"
 VIAddVersionKey "CompanyName" "${PUBLISHER}"
 VIAddVersionKey "FileDescription" "${APPNAME} - EasyTier 与剪贴板/文件同步一体化客户端"
@@ -88,6 +88,13 @@ Section "TierHatch 核心" SecCore
   CreateDirectory "$SMPROGRAMS\${APPNAME}"
   CreateShortcut "$SMPROGRAMS\${APPNAME}\${APPNAME}.lnk" "$INSTDIR\TierHatch.exe" "" "$INSTDIR\Assets\tierhatch.ico" 0
   CreateShortcut "$SMPROGRAMS\${APPNAME}\卸载 ${APPNAME}.lnk" "$INSTDIR\uninstall.exe"
+
+  ; 桌面上只能有一个图标。老版本创建在当前用户桌面，新版本创建在公共桌面，
+  ; 两个位置同时存在时 Windows 会把同名 lnk 显示成两个图标。先两边清干净再建。
+  SetShellVarContext current
+  Delete "$DESKTOP\${APPNAME}.lnk"
+  SetShellVarContext all
+  Delete "$DESKTOP\${APPNAME}.lnk"
   CreateShortcut "$DESKTOP\${APPNAME}.lnk" "$INSTDIR\TierHatch.exe" "" "$INSTDIR\Assets\tierhatch.ico" 0
 
   WriteRegStr HKLM "Software\${APPNAME}" "InstallDir" "$INSTDIR"
@@ -124,6 +131,9 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\${APPNAME}\卸载 ${APPNAME}.lnk"
   RMDir "$SMPROGRAMS\${APPNAME}"
   Delete "$DESKTOP\${APPNAME}.lnk"
+  SetShellVarContext current
+  Delete "$DESKTOP\${APPNAME}.lnk"
+  SetShellVarContext all
 
   DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}"
   DeleteRegKey HKLM "Software\${APPNAME}"

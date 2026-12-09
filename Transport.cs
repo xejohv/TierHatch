@@ -86,7 +86,9 @@ internal sealed class ClientTransport : ISyncTransport
 
     public ClientTransport(string host, int port)
     {
-        this.host = host;
+        // 兜底：Host 若带 CIDR 前缀或 scheme，拼出的 ws URI 会把后半截当路径、端口回落 80，
+        // 表现是永远"正在连接"。这里再规范一次，不依赖上游都清洗干净。
+        this.host = NetworkAddress.NormalizeHost(host);
         this.port = port;
     }
 
@@ -151,13 +153,29 @@ internal sealed class ClientTransport : ISyncTransport
     {
         while (!token.IsCancellationRequested)
         {
+            // 目标不可达时不要直接开 WebSocket：ConnectAsync 本身没有超时，一条卡在 SYN
+            // 的 socket 能把整个循环拖死在"正在连接"上，永远不重试。先短超时探一次 TCP。
+            if (!await ProbeAsync(host, port, token).ConfigureAwait(false))
+            {
+                PeerCountChanged?.Invoke(0);
+                StatusChanged?.Invoke(AppText.Text("status.networkNotReady"));
+                if (!await DelayAsync(3, token).ConfigureAwait(false))
+                {
+                    break;
+                }
+
+                continue;
+            }
+
             try
             {
                 using var ws = new ClientWebSocket();
                 ConfigureKeepAlive(ws);
                 socket = ws;
                 StatusChanged?.Invoke(AppText.Format("status.connecting", host, port));
-                await ws.ConnectAsync(new Uri($"ws://{host}:{port}/"), token).ConfigureAwait(false);
+                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                connectCts.CancelAfter(TimeSpan.FromSeconds(10));
+                await ws.ConnectAsync(new Uri($"ws://{host}:{port}/"), connectCts.Token).ConfigureAwait(false);
                 PeerCountChanged?.Invoke(1);
                 StatusChanged?.Invoke(AppText.Format("status.connected", host, port));
                 using var inputChannelCts = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -184,9 +202,15 @@ internal sealed class ClientTransport : ISyncTransport
                     StatusChanged?.Invoke(AppText.Text("status.disconnectedRetrying"));
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
                 break;
+            }
+            catch (OperationCanceledException)
+            {
+                // 连接阶段超时（不是整体取消）：这次尝试作废，回到循环重建 socket。
+                PeerCountChanged?.Invoke(0);
+                StatusChanged?.Invoke(AppText.Text("status.disconnectedRetrying"));
             }
             catch
             {
@@ -197,17 +221,48 @@ internal sealed class ClientTransport : ISyncTransport
                 }
             }
 
-            if (!token.IsCancellationRequested)
+            if (!await DelayAsync(2, token).ConfigureAwait(false))
             {
-                try
-                {
-                    await Task.Delay(TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    break;
-                }
+                break;
             }
+        }
+    }
+
+    /// <summary>带超时的可取消等待。返回 false 表示已被取消，循环应当退出。</summary>
+    private static async Task<bool> DelayAsync(int seconds, CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(seconds), token).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 三秒内能否与目标端口完成三次握手。用来区分"网络还没起来"和"对端不在"，
+    /// 也避免把一条永远握不上手的 WebSocket 当成进行中的连接。
+    /// </summary>
+    private static async Task<bool> ProbeAsync(string host, int port, CancellationToken token)
+    {
+        try
+        {
+            using var client = new TcpClient();
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            cts.CancelAfter(TimeSpan.FromSeconds(3));
+            await client.ConnectAsync(host, port, cts.Token).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -235,7 +290,9 @@ internal sealed class ClientTransport : ISyncTransport
                 using var ws = new ClientWebSocket();
                 ConfigureKeepAlive(ws);
                 ws.Options.AddSubProtocol(TransportChannels.InputSubprotocol);
-                await ws.ConnectAsync(new Uri($"ws://{host}:{port}/"), token).ConfigureAwait(false);
+                using var inputConnectCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                inputConnectCts.CancelAfter(TimeSpan.FromSeconds(10));
+                await ws.ConnectAsync(new Uri($"ws://{host}:{port}/"), inputConnectCts.Token).ConfigureAwait(false);
                 if (ws.SubProtocol != TransportChannels.InputSubprotocol)
                 {
                     ws.Abort();
@@ -251,9 +308,13 @@ internal sealed class ClientTransport : ISyncTransport
                     inputSocket = null;
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
                 return;
+            }
+            catch (OperationCanceledException)
+            {
+                // 这一次连接超时：等一会儿再试，不必等到下次数据连接重建。
             }
             catch (WebSocketException)
             {

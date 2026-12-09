@@ -178,7 +178,7 @@ internal static class ConnectionCode
             return false;
         }
 
-        info.Host = host;
+        info.Host = NetworkAddress.NormalizeHost(host);
         info.Port = port;
 
         if (query.Length > 0)
