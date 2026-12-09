@@ -60,6 +60,8 @@ internal sealed class TrayAppContext : ApplicationContext
     private readonly ToolStripMenuItem aboutItem;
     private readonly ToolStripMenuItem inputSharingToggleItem;
     private readonly ToolStripMenuItem netCheckItem;
+    private readonly ToolStripMenuItem screenLayoutItem;
+    private readonly ToolStripMenuItem portForwardItem;
     private readonly ToolStripMenuItem transfersItem;
     private readonly ToolStripMenuItem textsItem;
     private readonly ToolStripMenuItem clearAllItem;
@@ -190,10 +192,13 @@ internal sealed class TrayAppContext : ApplicationContext
         exitUiItem.Tag = PanelHiddenTag;
         exitFullItem.Tag = PanelHiddenTag;
         netCheckItem = new ToolStripMenuItem(AppText.Text("menu.netSelfCheck"), null, async (_, _) => await RunNetSelfCheckAsync());
+        // 这两块窗体早就在，只是一直没有地方能打开它们。
+        screenLayoutItem = new ToolStripMenuItem(AppText.Text("menu.screenLayout"), null, (_, _) => ShowScreenLayout());
+        portForwardItem = new ToolStripMenuItem(AppText.Text("menu.portForward"), null, (_, _) => ShowPortForward());
         transfersItem = new ToolStripMenuItem(AppText.Text("menu.transfersCount"));
         textsItem = new ToolStripMenuItem(AppText.Text("menu.recentTexts"));
         clearAllItem = new ToolStripMenuItem(AppText.Text("menu.clearAll"), null, (_, _) => ClearEverything());
-        aboutItem = new ToolStripMenuItem($"关于 TierHatch v{AppVersion()}…", null, (_, _) => ShowAbout());
+        aboutItem = new ToolStripMenuItem(AppText.Format("menu.about", AppVersion()), null, (_, _) => ShowAbout());
         exitItem.Tag = PanelHiddenTag;
         peersItem = new ToolStripMenuItem(AppText.Text("menu.peers"));
         shareConnectionItem = new ToolStripMenuItem(AppText.Text("menu.shareConnection"), null, (_, _) => ShareConnection());
@@ -685,6 +690,8 @@ internal sealed class TrayAppContext : ApplicationContext
         menu.Items.Add(statusActionItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(easyTier.Menu);
+        menu.Items.Add(screenLayoutItem);
+        menu.Items.Add(portForwardItem);
         menu.Items.Add(netCheckItem);
         menu.Items.Add(new ToolStripSeparator());
         // 服务端：显示地址端口密码并一键复制；客户端：一键导入这串信息。
@@ -779,9 +786,17 @@ internal sealed class TrayAppContext : ApplicationContext
         }
         UpdateMenu();
         dockTab.SetMenuOpen(true);
+        // 悬浮条贴在屏幕最右侧，菜单若从点击点向右下展开就整块落到屏幕外——
+        // 表现是"右键没反应"。这里先按菜单实际尺寸把它压回工作区内再显示。
+        var area = Screen.FromPoint(screenPoint).WorkingArea;
+        var size = trayMenu.PreferredSize;
+        var menuX = Math.Min(screenPoint.X, area.Right - size.Width - 4);
+        var menuY = Math.Min(screenPoint.Y, area.Bottom - size.Height - 4);
+        menuX = Math.Max(area.Left + 4, menuX);
+        menuY = Math.Max(area.Top + 4, menuY);
         try
         {
-            trayMenu.Show(dockTab, dockTab.PointToClient(screenPoint));
+            trayMenu.Show(dockTab, dockTab.PointToClient(new Point(menuX, menuY)));
         }
         catch (ObjectDisposedException)
         {
