@@ -96,7 +96,12 @@ internal sealed class ClientTransport : ISyncTransport
     {
         cts?.Cancel();
         cts = new CancellationTokenSource();
-        _ = RunAsync(cts.Token);
+        // 循环体是被丢弃的 Task：里面任何未捕获异常都会静默地让循环彻底停掉，
+        // 表现就是"进程在、窗口在、连接一条都没有、也不重试"。把死因写进日志。
+        _ = RunAsync(cts.Token).ContinueWith(t =>
+        {
+            Diag.Write($"client loop ended: {t.Exception?.GetBaseException().Message ?? "no error"}");
+        }, TaskContinuationOptions.OnlyOnFaulted);
     }
 
     public void Stop()
@@ -157,6 +162,7 @@ internal sealed class ClientTransport : ISyncTransport
             // 的 socket 能把整个循环拖死在"正在连接"上，永远不重试。先短超时探一次 TCP。
             if (!await ProbeAsync(host, port, token).ConfigureAwait(false))
             {
+                Diag.Write($"probe failed {host}:{port}");
                 PeerCountChanged?.Invoke(0);
                 StatusChanged?.Invoke(AppText.Text("status.networkNotReady"));
                 if (!await DelayAsync(3, token).ConfigureAwait(false))

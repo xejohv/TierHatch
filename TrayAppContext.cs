@@ -200,12 +200,18 @@ internal sealed class TrayAppContext : ApplicationContext
         shareConnectionItem.Tag = PanelHiddenTag;
         importConnectionItem = new ToolStripMenuItem(AppText.Text("menu.importConnection"), null, (_, _) => ImportConnection());
         importConnectionItem.Tag = PanelHiddenTag;
+        Diag.Write("stage: before tray icon");
         trayIcon = LoadTrayIcon();
+        Diag.Write("stage: tray icon ok");
+        Diag.Write("stage: before easytier controller");
         easyTier = new EasyTierController();
+        Diag.Write("stage: easytier controller ok");
         inputCoordinator = new InputSharingCoordinator(config.DeviceId, screenLayoutStore);
         updateController = new WinUpdateController(trayIcon, CloseForUpdate);
         checkForUpdatesItem = new ToolStripMenuItem(AppText.Text("menu.checkForUpdates"), null, (_, _) => updateController.CheckForUpdates());
+        Diag.Write("stage: before build menu");
         trayMenu = BuildMenu();
+        Diag.Write("stage: menu ok");
         // 设备行是绿字，系统默认的蓝底会把绿字压没；只给这些行换淡绿底，别的菜单项照旧。
         trayMenu.Renderer = new PeerRowRenderer();
         // 菜单收起来就放开悬浮条的收起判定，否则它一直停在展开态。
@@ -219,10 +225,13 @@ internal sealed class TrayAppContext : ApplicationContext
             Visible = true,
             ContextMenuStrip = trayMenu
         };
+        Diag.Write("stage: notify icon ok");
         notifyIcon.MouseUp += OnNotifyIconMouseUp;
         notifyIcon.BalloonTipClicked += (_, _) => RevealPendingReceived();
 
+        Diag.Write("stage: before clipboard monitor");
         clipboardMonitor = new ClipboardMonitor();
+        Diag.Write("stage: clipboard ok");
         ApplyStorageSettings();
         clipboardMonitor.LocalContentChanged += content => Publish(content);
         clipboardMonitor.LocalSkipped += reason => OnUi(() =>
@@ -502,8 +511,12 @@ internal sealed class TrayAppContext : ApplicationContext
             shellForm?.RefreshView();
         };
         // 建好句柄但不显示，这样后台刷新还能 Invoke 回 UI 线程。
+        Diag.Write("stage: before shell form");
         _ = shellForm.Handle;
+        Diag.Write("stage: shell form ok");
+        Diag.Write("stage: before dock tab");
         dockTab = new DockTabForm();
+        Diag.Write("stage: dock tab ok");
         // 左键只有一件事：领取。没有待领取时什么也不做，绝不退化成"打开某某"。
         dockTab.Claim += () => ClaimDelivered();
         // 拖到边上：先在指针处列出设备，选定哪台就往哪台投，不再广播给所有人。
@@ -970,6 +983,21 @@ internal sealed class TrayAppContext : ApplicationContext
     }
 
     private void UpdateMenu()
+    {
+        // 菜单刷新被传输层的状态回调直接调用，而那时正处在连接循环的任务里：
+        // 这里抛任何异常都会顺着调用栈把循环一起带走，之后既不连也不重试。
+        // 菜单刷新失败是小事，断线重试必须活着，所以在这一层收口。
+        try
+        {
+            UpdateMenuCore();
+        }
+        catch (Exception ex)
+        {
+            Diag.Write($"menu update failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private void UpdateMenuCore()
     {
         // 服务器模式下面板要显示的是"别的设备该填的地址"：优先用虚拟网段的 Host。
         NetworkAddress.SetPreferredHost(
@@ -2901,6 +2929,7 @@ internal sealed class TrayAppContext : ApplicationContext
 
     private void RestartTransport()
     {
+        Diag.Write($"restart transport: mode={config.Mode} host={config.Host} port={config.Port} pwd={!string.IsNullOrEmpty(config.Password)}");
         transport?.Dispose();
         peerCount = 0;
         fileTransferCoordinator.CancelAll();
@@ -2927,6 +2956,7 @@ internal sealed class TrayAppContext : ApplicationContext
 
         if (config.Mode == SyncMode.Client && string.IsNullOrWhiteSpace(config.Host))
         {
+            Diag.Write("restart transport: abort, host empty");
             transport = null;
             status = AppText.Text("status.setServerLanIp");
             UpdateMenu();
@@ -2935,6 +2965,7 @@ internal sealed class TrayAppContext : ApplicationContext
 
         if (config.Mode == SyncMode.Client && NetworkAddress.IsLoopbackHost(config.Host))
         {
+            Diag.Write("restart transport: abort, loopback host");
             transport = null;
             status = AppText.Text("status.useLanIp");
             UpdateMenu();
@@ -2985,7 +3016,9 @@ internal sealed class TrayAppContext : ApplicationContext
                 ClearAllKnownPeers();
             }
         });
+        Diag.Write($"restart transport: starting {(transport is ServerTransport ? "server" : "client")}");
         transport.Start();
+        Diag.Write("restart transport: started");
         UpdateMenu();
     }
 
