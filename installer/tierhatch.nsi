@@ -9,7 +9,7 @@ Unicode true
 ; 所以这里只需要把二进制放到位，其余交给程序自己管理。
 
 !define APPNAME "TierHatch"
-!define VERSION "1.0.7"
+!define VERSION "1.0.8"
 !define PUBLISHER "TierHatch"
 
 Name "${APPNAME}"
@@ -19,7 +19,7 @@ InstallDirRegKey HKLM "Software\${APPNAME}" "InstallDir"
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
 
-VIProductVersion "1.0.7.0"
+VIProductVersion "1.0.8.0"
 VIAddVersionKey "ProductName" "${APPNAME}"
 VIAddVersionKey "CompanyName" "${PUBLISHER}"
 VIAddVersionKey "FileDescription" "${APPNAME} - EasyTier 与剪贴板/文件同步一体化客户端"

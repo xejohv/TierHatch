@@ -58,6 +58,13 @@ internal sealed class TrayAppContext : ApplicationContext
     private readonly ToolStripMenuItem shareConnectionItem;
     private readonly ToolStripMenuItem importConnectionItem;
     private readonly ToolStripMenuItem aboutItem;
+    private readonly ToolStripMenuItem inputSharingToggleItem;
+    private readonly ToolStripMenuItem netCheckItem;
+    private readonly ToolStripMenuItem transfersItem;
+    private readonly ToolStripMenuItem textsItem;
+    private readonly ToolStripMenuItem clearAllItem;
+    private readonly ToolStripMenuItem exitUiItem;
+    private readonly ToolStripMenuItem exitFullItem;
     private DateTime lastShareAt = DateTime.MinValue;
     private readonly FileTransferCoordinator fileTransferCoordinator = new();
     private readonly ClipboardMonitor clipboardMonitor;
@@ -159,9 +166,15 @@ internal sealed class TrayAppContext : ApplicationContext
         dockVisibleItem = new ToolStripMenuItem(AppText.Text("menu.showDock"), null, (_, _) => ToggleDockVisible());
         dockVisibleItem.Tag = PanelHiddenTag;
         inputStatusItem = new ToolStripMenuItem(AppText.Text("input.off")) { Enabled = false };
-        inputSharingItem = new ToolStripMenuItem(AppText.Text("menu.enableInputSharing"), null, (_, _) => ToggleInputSharing());
+        inputSharingToggleItem = new ToolStripMenuItem(AppText.Text("menu.enableInputSharing"), null, (_, _) => ToggleInputSharing());
+        inputSharingItem = new ToolStripMenuItem(AppText.Text("menu.inputSharing"));
+        inputSharingItem.DropDownItems.Add(inputSharingToggleItem);
         keyEventHudItem = new ToolStripMenuItem(AppText.Text("menu.keyEventHUD"), null, (_, _) => ToggleKeyEventHud());
+        inputSharingItem.DropDownItems.Add(new ToolStripSeparator());
+        inputSharingItem.DropDownItems.Add(keyEventHudItem);
         controlDeviceItem = new ToolStripMenuItem(AppText.Text("menu.controlDevice"));
+        // 控制设备、按键浮层只在输入共享开着的时候才有意义，关掉就一起收起来。
+        inputSharingItem.DropDownItems.Add(controlDeviceItem);
         launchAtLoginItem = new ToolStripMenuItem(AppText.Text("menu.launchAtLogin"), null, (_, _) => ToggleLaunchAtLogin());
         sleepPreventionItem = new ToolStripMenuItem(AppText.Text("menu.preventSystemSleep"));
         sleepPreventionStatusItem = new ToolStripMenuItem(AppText.Text("sleep.statusOff")) { Enabled = false };
@@ -172,6 +185,14 @@ internal sealed class TrayAppContext : ApplicationContext
         configureItem = new ToolStripMenuItem(AppText.Text("menu.configure"), null, (_, _) => ShowConfiguration());
         configureItem.Tag = PanelHiddenTag;
         exitItem = new ToolStripMenuItem(AppText.Text("menu.exit"), null, (_, _) => ExitThread());
+        exitUiItem = new ToolStripMenuItem(AppText.Text("menu.exitUi"), null, (_, _) => HideDockTab());
+        exitFullItem = new ToolStripMenuItem(AppText.Text("menu.exitFull"), null, (_, _) => RequestExit());
+        exitUiItem.Tag = PanelHiddenTag;
+        exitFullItem.Tag = PanelHiddenTag;
+        netCheckItem = new ToolStripMenuItem(AppText.Text("menu.netSelfCheck"), null, async (_, _) => await RunNetSelfCheckAsync());
+        transfersItem = new ToolStripMenuItem(AppText.Text("menu.transfersCount"));
+        textsItem = new ToolStripMenuItem(AppText.Text("menu.recentTexts"));
+        clearAllItem = new ToolStripMenuItem(AppText.Text("menu.clearAll"), null, (_, _) => ClearEverything());
         aboutItem = new ToolStripMenuItem($"关于 TierHatch v{AppVersion()}…", null, (_, _) => ShowAbout());
         exitItem.Tag = PanelHiddenTag;
         peersItem = new ToolStripMenuItem(AppText.Text("menu.peers"));
@@ -648,19 +669,34 @@ internal sealed class TrayAppContext : ApplicationContext
         // 然后才是同步开关与连接串，最后一组是窗口与程序本身。
         menu.Items.Add(statusItem);
         menu.Items.Add(peersItem);
+        menu.Items.Add(statusActionItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(easyTier.Menu);
+        menu.Items.Add(netCheckItem);
         menu.Items.Add(new ToolStripSeparator());
         // 服务端：显示地址端口密码并一键复制；客户端：一键导入这串信息。
         menu.Items.Add(shareConnectionItem);
         menu.Items.Add(importConnectionItem);
-        menu.Items.Add(statusActionItem);
+        // 眼下要处理的东西：最近复制过的文本、一键清空。没有内容时这两项自己藏起来。
+        menu.Items.Add(transfersItem);
+        menu.Items.Add(textsItem);
+        menu.Items.Add(clearAllItem);
         menu.Items.Add(new ToolStripSeparator());
+        // 这台机器自己的行为。
+        menu.Items.Add(inputSharingItem);
+        menu.Items.Add(sleepPreventionItem);
+        menu.Items.Add(launchAtLoginItem);
+        menu.Items.Add(new ToolStripSeparator());
+        // 界面与程序本身。
         menu.Items.Add(dockVisibleItem);
         menu.Items.Add(configureItem);
-        menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(aboutItem);
+        menu.Items.Add(checkForUpdatesItem);
+        menu.Items.Add(new ToolStripSeparator());
+        // 退出分两种：收起界面但继续跑，还是真的停掉。
         menu.Items.Add(exitItem);
+        exitItem.DropDownItems.Add(exitUiItem);
+        exitItem.DropDownItems.Add(exitFullItem);
         return menu;
     }
 
@@ -886,26 +922,8 @@ internal sealed class TrayAppContext : ApplicationContext
 
     private void ShowAbout()
     {
-        var mode = easyTier.EffectiveMode switch
-        {
-            NetworkMode.Builtin => "内置 EasyTier",
-            NetworkMode.External => "复用系统已有组网",
-            _ => "自动判断"
-        };
-
-        var body = string.Join(Environment.NewLine, new[]
-        {
-            "TierHatch",
-            $"程序版本：{AppVersion()}",
-            $"EasyTier 内核：{easyTier.CoreVersion}",
-            $"组网方式：{mode}",
-            $"网络名：{(string.IsNullOrWhiteSpace(easyTier.Config.NetworkName) ? "（未配置）" : easyTier.Config.NetworkName)}",
-            $"本机虚拟 IP：{(string.IsNullOrWhiteSpace(easyTier.Config.Ipv4) ? "（未分配）" : easyTier.Config.Ipv4)}",
-            "",
-            "© 2026 Zhuo Fu"
-        });
-
-        MessageBox.Show(body, "关于 TierHatch", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        using var form = new AboutForm();
+        form.ShowDialog(dockTab ?? (IWin32Window?)null);
     }
 
     private int addressLogCount;
@@ -1021,7 +1039,8 @@ internal sealed class TrayAppContext : ApplicationContext
             importConnectionItem.Text = AppText.Text("menu.importConnection");
         }
 
-        inputSharingItem.Checked = config.InputSharingEnabled;
+        inputSharingItem.Text = AppText.Text(config.InputSharingEnabled ? "menu.inputSharingOn" : "menu.inputSharing");
+        inputSharingToggleItem.Checked = config.InputSharingEnabled;
         launchAtLoginItem.Checked = IsLaunchAtLoginEnabled();
         foreach (var (duration, item) in sleepPreventionItems)
         {
@@ -1038,6 +1057,8 @@ internal sealed class TrayAppContext : ApplicationContext
         };
         RefreshControlDeviceMenu();
         RefreshPeersMenu();
+        RefreshTransfersMenu();
+        RefreshTextsMenu();
         shellForm?.RefreshView();
     }
 
@@ -1444,6 +1465,318 @@ internal sealed class TrayAppContext : ApplicationContext
         }
         return screenLayoutForm;
     }
+
+    private bool exiting;
+
+    /// <summary>
+    /// 只收起界面：进程、组网与同步都在后台继续跑。
+    /// 与「完全退出」分开，是因为绝大多数时候人要的是"别挡着我"，不是"停掉同步"。
+    /// </summary>
+    private void HideDockTab()
+    {
+        if (exiting)
+        {
+            return;
+        }
+
+        // 先关菜单：它可能正挂在悬浮条上，宿主藏起来会留下一个不响应的弹出窗。
+        if (trayMenu.Visible)
+        {
+            trayMenu.Close();
+        }
+
+        if (dockTab is { Visible: true })
+        {
+            dockTab.Visible = false;
+        }
+
+        // 关掉就要记住"关掉了"，否则菜单里勾着的还是「显示悬浮条」，再点一次反而变成收起。
+        config.HideDockTab = true;
+        ConfigStore.Save(config);
+
+        status = AppText.Text("status.uiClosed");
+        UpdateMenu();
+    }
+
+    /// <summary>
+    /// 完整退出：先把还在进行的工作收干净，再断开连接、停掉内核，最后才交给消息循环结束。
+    /// 顺序反了会留下"图标没了但内核还在"的状态。
+    /// </summary>
+    private void RequestExit()
+    {
+        if (exiting)
+        {
+            return;
+        }
+
+        exiting = true;
+        status = AppText.Text("status.exiting");
+        UpdateMenu();
+
+        try
+        {
+            if (trayMenu.Visible)
+            {
+                trayMenu.Close();
+            }
+
+            // 投送走到一半就退出，对端会一直等一个不会到的块，先整体取消。
+            fileTransferCoordinator.CancelAll();
+            portForwardCoordinator.Stop();
+        }
+        catch (Exception ex)
+        {
+            Diag.Write($"exit cancel failed: {ex}");
+        }
+
+        // 断开连接，对端立即看到本机下线，不用等 presence 超时。
+        StopTransport();
+
+        // 内置形态：退出要把内核一起关掉，否则托盘没了、虚拟网卡和 8788 还在。
+        try
+        {
+            easyTier.Stop();
+        }
+        catch (Exception ex)
+        {
+            Diag.Write($"exit easytier stop failed: {ex}");
+        }
+
+        notifyIcon.Visible = false;
+        ExitThread();
+    }
+
+    /// <summary>清空：本机剪贴板、历史文本、正在进行与待接收的传输，一次收干净。</summary>
+    private void ClearEverything()
+    {
+        try
+        {
+            // 先撤传输再清列表：撤销回调里还会往字典写行，顺序反了会留下孤儿行。
+            fileTransferCoordinator.ClearAllTransfers();
+            pendingOffers.Clear();
+            history.Clear();
+            PruneHistoryThumbnails();
+            clipboardMonitor.ClearClipboard();
+            deliveredPaths = [];
+            receivePercent = -1;
+        }
+        catch (Exception ex)
+        {
+            Diag.Write($"clear failed: {ex}");
+        }
+
+        RefreshDockSignal();
+        status = AppText.Text("status.cleared");
+        UpdateMenu();
+        shellForm?.RefreshView();
+    }
+
+    /// <summary>
+    /// 待接收/进行中的传输：只列最近五条。发送出去的那条不归本机控制，只显示它还在等对端。
+    /// </summary>
+    private void RefreshTransfersMenu()
+    {
+        var rows = pendingOffers
+            .OrderByDescending(pair => pair.Value.CreatedAt)
+            .Take(5)
+            .ToList();
+
+        var signature = string.Join("|", rows.Select(pair =>
+            $"{pair.Key}:{pair.Value.Title}:{pair.Value.Detail}:{pair.Value.Started}:{pair.Value.Paused}:{pair.Value.Completed}:{pair.Value.Percent}"));
+        transfersItem.Text = AppText.Format("menu.transfersCount", rows.Count);
+        transfersItem.Visible = rows.Count > 0;
+        if (signature == transfersSignature)
+        {
+            return;
+        }
+        transfersSignature = signature;
+
+        transfersItem.DropDownItems.Clear();
+        foreach (var pair in rows)
+        {
+            var id = pair.Key;
+            var row = pair.Value;
+            var label = string.IsNullOrWhiteSpace(row.Detail) ? row.Title : $"{row.Title}    {row.Detail}";
+            var item = new ToolStripMenuItem(label) { Tag = id, ToolTipText = row.Title };
+            if (id.StartsWith("out-", StringComparison.Ordinal))
+            {
+                item.DropDownItems.Add(new ToolStripMenuItem(AppText.Text("menu.transferSent")) { Enabled = false });
+            }
+            else
+            {
+                item.DropDownItems.Add(new ToolStripMenuItem(
+                    PrimaryTransferText(row), null, (_, _) => PrimaryTransferAction(id)));
+                item.DropDownItems.Add(new ToolStripMenuItem(
+                    AppText.Text("menu.transferCancel"), null, (_, _) => CancelTransferFromMenu(id)));
+            }
+            transfersItem.DropDownItems.Add(item);
+        }
+    }
+
+    private string transfersSignature = "";
+
+    private static string PrimaryTransferText(PendingRowState row)
+    {
+        if (row.Completed)
+        {
+            return AppText.Text("menu.transferDone");
+        }
+        if (!row.Started)
+        {
+            return AppText.Text("menu.transferAccept");
+        }
+        return AppText.Text(row.Paused ? "menu.transferResume" : "menu.transferPause");
+    }
+
+    private void PrimaryTransferAction(string transferId)
+    {
+        if (transferId.StartsWith("out-", StringComparison.Ordinal))
+        {
+            return;
+        }
+        if (!pendingOffers.TryGetValue(transferId, out var row) || row.Completed)
+        {
+            return;
+        }
+
+        if (!row.Started)
+        {
+            row.Started = true;
+            row.Paused = false;
+            row.Percent = 1;
+            row.Detail = AppText.Text("transfer.receiving");
+            fileTransferCoordinator.AcceptOffer(transferId);
+        }
+        else
+        {
+            row.Paused = !row.Paused;
+            if (row.Paused)
+            {
+                fileTransferCoordinator.PauseIncoming(transferId);
+                row.Detail = AppText.Text("transfer.paused");
+            }
+            else
+            {
+                fileTransferCoordinator.ResumeIncoming(transferId);
+                row.Detail = AppText.Text("transfer.receiving");
+            }
+        }
+
+        UpdateMenu();
+        shellForm?.RefreshView();
+    }
+
+    private void CancelTransferFromMenu(string transferId)
+    {
+        fileTransferCoordinator.CancelIncoming(transferId);
+        pendingOffers.Remove(transferId);
+        UpdateMenu();
+        shellForm?.RefreshView();
+    }
+
+    /// <summary>
+    /// 手动自检：把"能不能通"拆成几个可分别证伪的环节，一次全测一遍。
+    /// 顺序按故障概率排——内核没起来、网卡没地址、端口连不上、应用层没连上。
+    /// </summary>
+    private async Task RunNetSelfCheckAsync()
+    {
+        status = AppText.Text("net.checking");
+        UpdateMenu();
+
+        var lines = new List<string>();
+        var isServer = config.Mode == SyncMode.Server;
+
+        // 1. 内核 RPC：本机 15888 有没有人听。没有就说明内核没跑起来，后面都不用看了。
+        var rpcOk = await NetProbe.ProbeAsync("127.0.0.1", 15888).ConfigureAwait(true);
+        lines.Add($"{(rpcOk ? "✓" : "✗")} EasyTier 内核 RPC（127.0.0.1:15888）：{(rpcOk ? "在" : "不通")}");
+
+        // 2. 虚拟网卡：本机有没有拿到 10.x 的 overlay 地址。
+        var selfIp = easyTier.SelfIp;
+        var hasIp = !string.IsNullOrWhiteSpace(selfIp);
+        lines.Add($"{(hasIp ? "✓" : "✗")} 本机虚拟 IP：{(hasIp ? selfIp : "未分配")}");
+
+        // 3. 对端端口。服务端探自己绑没绑上，客户端探服务器地址通不通。
+        if (isServer)
+        {
+            var listenOk = await NetProbe.ProbeAsync("127.0.0.1", config.Port).ConfigureAwait(true);
+            lines.Add($"{(listenOk ? "✓" : "✗")} 本机 {config.Port} 监听：{(listenOk ? "正常" : "没有监听")}");
+            lines.Add($"  其他设备应填：{(hasIp ? $"{selfIp}:{config.Port}" : "（等虚拟 IP 分配后再看）")}");
+        }
+        else
+        {
+            var host = NetworkAddress.NormalizeHost(config.Host);
+            var target = $"{host}:{config.Port}";
+            if (string.IsNullOrWhiteSpace(host))
+            {
+                lines.Add("✗ 服务器地址：未填写");
+            }
+            else
+            {
+                var reachable = await NetProbe.ProbeWithRetryAsync(host, config.Port, 3, TimeSpan.FromSeconds(1)).ConfigureAwait(true);
+                lines.Add($"{(reachable ? "✓" : "✗")} 服务器 {target}：{(reachable ? "端口可达" : "连不上")}");
+            }
+        }
+
+        // 4. 应用层：TCP 通了不代表会话建起来了。
+        var transportUp = transport is not null && peerCount > 0;
+        lines.Add($"{(transportUp ? "✓" : "✗")} 应用层会话：{status}");
+        lines.Add($"  在线设备：{peerCount}");
+
+        // 5. 现状摘要，方便直接复制给别人看。
+        lines.Add("");
+        lines.Add($"组网方式：{easyTier.EffectiveMode switch
+        {
+            NetworkMode.Builtin => "内置 EasyTier",
+            NetworkMode.External => "复用系统已有组网",
+            _ => "自动判断"
+        }}");
+        lines.Add($"网络名：{(string.IsNullOrWhiteSpace(easyTier.Config.NetworkName) ? "（未配置）" : easyTier.Config.NetworkName)}");
+        lines.Add($"程序版本：{AppVersion()}　内核版本：{easyTier.CoreVersion}");
+
+        status = AppText.Text("net.done");
+        UpdateMenu();
+
+        var body = string.Join(Environment.NewLine, lines);
+        Diag.Write("self-check" + Environment.NewLine + body);
+        MessageBox.Show(body, AppText.Text("menu.netSelfCheck"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    /// <summary>最近几条文本：点一下就重新进剪贴板，不用去面板里翻历史列表。</summary>
+    private void RefreshTextsMenu()
+    {
+        var rows = history
+            .Where(entry => entry.Content.Kind == "text")
+            .Take(5)
+            .ToList();
+        var signature = string.Join("|", rows.Select(entry => entry.Id.ToString()));
+        textsItem.Visible = rows.Count > 0;
+        clearAllItem.Visible = rows.Count > 0 || pendingOffers.Count > 0;
+        if (signature == textsSignature)
+        {
+            return;
+        }
+        textsSignature = signature;
+
+        textsItem.DropDownItems.Clear();
+        foreach (var entry in rows)
+        {
+            var item = new ToolStripMenuItem(
+                $"{entry.CreatedAt.ToLocalTime():HH:mm}    {TextPreview(entry.Content.Text)}")
+            {
+                Tag = entry.Id.ToString(),
+                ToolTipText = entry.Content.Text
+            };
+            item.Click += (_, _) =>
+            {
+                UseHistoryItem(entry.Id);
+                status = AppText.Text("status.textCopied");
+                UpdateMenu();
+            };
+            textsItem.DropDownItems.Add(item);
+        }
+    }
+
+    private string textsSignature = "";
 
     private void CloseForUpdate()
     {
