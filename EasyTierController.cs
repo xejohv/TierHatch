@@ -149,7 +149,43 @@ internal sealed class EasyTierController
     private EtStatus snapshot = new();
     private Process? coreProcess;
 
+    /// <summary>自己曾经成功拉起过内核。一旦为真，这个内核就永远归本程序管：
+    /// 它崩了要重启，不能因为残留的虚拟网卡把它误判成"别人建好的网"而放手不管。</summary>
+    private bool coreOwnedOnce;
+
+    /// <summary>防重入：watchdog、开机自启、菜单点击可能同时想启动内核。</summary>
+    private int starting;
+
+    private System.Threading.Timer? watchdog;
+    private int watchdogBusy;
+    private DateTime lastAutoRestart = DateTime.MinValue;
+    private int autoRestartFails;
+
     public string SelfIp => selfIps;
+
+    /// <summary>内嵌的 easytier-core 版本，读取失败时报未知。</summary>
+    public string CoreVersion
+    {
+        get
+        {
+            try
+            {
+                var path = Exe("easytier-core.exe");
+                if (!File.Exists(path))
+                {
+                    return "未安装";
+                }
+
+                var info = FileVersionInfo.GetVersionInfo(path);
+                var text = info.FileVersion ?? info.ProductVersion;
+                return string.IsNullOrWhiteSpace(text) ? "未知" : text.Trim();
+            }
+            catch
+            {
+                return "未知";
+            }
+        }
+    }
 
     /// <summary>把后台查询结果送回 UI 线程；由主程序在窗体创建后设置。</summary>
     public Control? Anchor { get; set; }
@@ -170,6 +206,14 @@ internal sealed class EasyTierController
         if (Config.Mode != NetworkMode.Auto)
         {
             return Config.Mode;
+        }
+
+        // 自己拉起过的内核，哪怕已经挂了，也还归自己管。
+        // 它崩溃时虚拟网卡常常残留几秒到几分钟，按"网卡在就是别人的网"判断会直接放手，
+        // 于是节点永久掉线而程序毫不知情——ANZHE 那天就是这么掉了一整天。
+        if (coreOwnedOnce)
+        {
+            return NetworkMode.Builtin;
         }
 
         // 自己拉起的核心还活着，显然走内置。
@@ -214,6 +258,7 @@ internal sealed class EasyTierController
         rootItem.DropDownItems.Add(connectItem);
         rootItem.DropDownItems.Add(disconnectItem);
         ApplyLabels();
+        EnsureWatchdog();
     }
 
     public ToolStripMenuItem Menu => rootItem;
@@ -487,6 +532,25 @@ internal sealed class EasyTierController
 
     public void Start()
     {
+        if (Interlocked.CompareExchange(ref starting, 1, 0) != 0)
+        {
+            Trace("start skipped: already starting");
+            return;
+        }
+
+        try
+        {
+            StartCore();
+        }
+        catch (Exception ex)
+        {
+            Volatile.Write(ref starting, 0);
+            Trace("start failed: " + ex.Message);
+        }
+    }
+
+    private void StartCore()
+    {
         EffectiveMode = ResolveMode();
 
         if (EffectiveMode == NetworkMode.External)
@@ -567,6 +631,22 @@ internal sealed class EasyTierController
                 }
 
                 coreProcess = process;
+                coreOwnedOnce = true;
+                process.EnableRaisingEvents = true;
+                process.Exited += (_, _) =>
+                {
+                    // 崩溃必须留痕。不留的话，下一次只能靠「就是连不上」这种体感去发现。
+                    var code = -1;
+                    try
+                    {
+                        code = process.ExitCode;
+                    }
+                    catch
+                    {
+                    }
+
+                    Trace($"core exited pid={process.Id} code={code}");
+                };
                 // 把 core 的日志接进自己的日志，排障时只翻一个文件。
                 process.OutputDataReceived += (_, e) => { if (e.Data is not null) Trace("core> " + e.Data); };
                 process.ErrorDataReceived += (_, e) => { if (e.Data is not null) Trace("core! " + e.Data); };
@@ -581,7 +661,83 @@ internal sealed class EasyTierController
             {
                 Trace("start failed: " + ex.Message);
             }
+            finally
+            {
+                Volatile.Write(ref starting, 0);
+            }
         });
+    }
+
+    // ---------- 自愈 ----------
+
+    /// <summary>
+    /// 内核保活。easytier-core 是普通子进程，会被内存压力、系统更新、休眠唤醒杀掉，
+    /// 而它一死整机就永久脱离组网——用户不会知道，只会觉得"这台机器连不上"。
+    /// 每 5 秒看一眼，没了就按退避拉起来。
+    /// </summary>
+    private void EnsureWatchdog()
+    {
+        watchdog ??= new System.Threading.Timer(_ => WatchdogTick(), null, 5000, 5000);
+    }
+
+    private void WatchdogTick()
+    {
+        if (Interlocked.CompareExchange(ref watchdogBusy, 1, 0) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            if (coreProcess is { HasExited: false })
+            {
+                autoRestartFails = 0;
+                return;
+            }
+
+            // 内核不在，重新落定一次组网方式：可能用户刚在这台机器上装了官方 EasyTier。
+            EffectiveMode = ResolveMode();
+            if (EffectiveMode == NetworkMode.External)
+            {
+                return;
+            }
+
+            if (!Config.IsUsable)
+            {
+                return;
+            }
+
+            // 端口被别人的 EasyTier 占着，那不是我们的节点，不该抢。
+            if (RpcAlive())
+            {
+                return;
+            }
+
+            var waitSeconds = autoRestartFails switch
+            {
+                0 => 5,
+                < 3 => 20,
+                _ => 60
+            };
+
+            if ((DateTime.UtcNow - lastAutoRestart).TotalSeconds < waitSeconds)
+            {
+                return;
+            }
+
+            lastAutoRestart = DateTime.UtcNow;
+            autoRestartFails++;
+            Trace($"watchdog: core down, restart attempt={autoRestartFails}");
+            Start();
+        }
+        catch (Exception ex)
+        {
+            Trace("watchdog failed: " + ex.Message);
+        }
+        finally
+        {
+            Volatile.Write(ref watchdogBusy, 0);
+        }
     }
 
     public void Stop()

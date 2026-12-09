@@ -72,6 +72,15 @@ internal sealed class DockTabForm : Form
     private bool menuOpen;
     private Point pressCursor;
     private int pressTop;
+    // 指针正带着文件压在条上：整块翻成投放靶，告诉用户"松手就发"。
+    private bool dropHover;
+    // 真的在 OLE 拖放会话里（收到过 DragEnter 且还没离开）。用来和上面的预判区分开：
+    // 只有预判才靠"左键松开"来撤销。
+    private bool dragActive;
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
+    private const int VkLeftButton = 0x01;
 
     /// <summary>点击（非拖动）时触发。</summary>
     /// 左键单击：领取。没有待领取时上层直接忽略，悬浮条自己不做第二件事。
@@ -120,12 +129,22 @@ internal sealed class DockTabForm : Form
         AllowDrop = true;
         DragEnter += (_, e) => BeginDrop(e);
         DragOver += (_, e) => BeginDrop(e);
-        DragLeave += (_, _) => VerifyHover();
+        DragLeave += (_, _) =>
+        {
+            dragActive = false;
+            SetDropHover(false);
+            VerifyHover();
+        };
         DragDrop += (_, e) =>
         {
+            dragActive = false;
+            SetDropHover(false);
             if (e.Data?.GetData(DataFormats.FileDrop) is string[] paths && paths.Length > 0)
             {
-                Dropped?.Invoke(paths);
+                // 不能在这里直接弹设备列表：这一刻 OLE 拖放还没收尾，菜单会 set capture 之后
+                // 立刻被拖放的结束消息关掉——表现就是"松手了，什么都没出来"，拖和被拖都白做。
+                // 排进消息队列，等这一轮拖放彻底退出再弹。
+                BeginInvoke(new Action(() => Dropped?.Invoke(paths)));
             }
         };
 
@@ -260,13 +279,50 @@ internal sealed class DockTabForm : Form
         if (e.Data?.GetDataPresent(DataFormats.FileDrop) == true)
         {
             // 拖着东西靠近右缘就先把边滑出来，否则 5px 的落点根本瞄不准。
+            dragActive = true;
             SetHover(true);
+            SetDropHover(true);
             e.Effect = DragDropEffects.Copy;
         }
         else
         {
+            SetDropHover(false);
             e.Effect = DragDropEffects.None;
         }
+    }
+
+    private void SetDropHover(bool value)
+    {
+        if (dropHover == value)
+        {
+            return;
+        }
+        dropHover = value;
+        Invalidate();
+    }
+
+    /// <summary>
+    /// 左键现在是不是按着。拖文件时 OLE 会话把鼠标消息全吃掉了，窗口既收不到 MouseEnter
+    /// 也收不到 MouseMove，唯一还能拿到的实时信号就是系统光标位置和键状态。
+    /// </summary>
+    private static bool IsLeftButtonDown() => (GetAsyncKeyState(VkLeftButton) & 0x8000) != 0;
+
+    /// <summary>
+    /// 指针是否压在屏幕右缘那一条上。这里必须用"离屏幕右缘多少像素"来算，不能用客户区坐标：
+    /// 条一滑出，窗口左边界就变了 41px，同一个屏幕点在客户区里的 X 会从 6 变成 47，
+    /// 用客户区判会把自己刚滑出来的那一帧判成"离开"。
+    /// </summary>
+    private bool NearRightEdge(int tolerance)
+    {
+        var area = CurrentWorkingArea();
+        var p = Cursor.Position;
+        var fromEdge = area.Right - p.X;
+        if (fromEdge < 0 || fromEdge > Dpi.Px(scale, tolerance))
+        {
+            return false;
+        }
+        var slack = Dpi.Px(scale, 14);
+        return p.Y >= Top - slack && p.Y <= Top + Height + slack;
     }
 
     public void SetPanelOpen(bool open)
@@ -307,6 +363,12 @@ internal sealed class DockTabForm : Form
         // 表现就是"条明明在眼前，鼠标放上去死活不弹"——缩放比例越大概率越高。
         var pointer = Cursor.Position;
         var local = PointToClient(pointer);
+        // 左键松开又没在真正的拖放会话里，那投放靶就是上一轮预判留下的，收掉。
+        if (dropHover && !dragActive && !IsLeftButtonDown())
+        {
+            SetDropHover(false);
+        }
+        var dragging = IsLeftButtonDown() && NearRightEdge(38);
         if (!hovered)
         {
             // 折叠时窗口只有一条窄边露在屏内，指针擦边而过未必触发 MouseEnter。
@@ -315,9 +377,12 @@ internal sealed class DockTabForm : Form
             // 再宽就会盖住桌面右缘的滚动条和关闭按钮，所以到此为止。
             var hot = new Rectangle(-Dpi.Px(scale, 14), 0,
                 sliverWidth + Dpi.Px(scale, 21), Height);
-            if (hot.Contains(local))
+            if (hot.Contains(local) || dragging)
             {
                 SetHover(true);
+                // 拖着文件过来时先把整块翻成投放靶：折叠态的 7px 里看不出"能往这儿放"，
+                // 不点明的话用户只会以为拖不上去。
+                SetDropHover(dragging);
             }
             return;
         }
@@ -325,6 +390,14 @@ internal sealed class DockTabForm : Form
         keep.Inflate(Dpi.Px(scale, 6), Dpi.Px(scale, 6));
         if (!keep.Contains(local))
         {
+            // 拖文件的时候这里没有 MouseEnter 可用：OLE 会话把鼠标消息全吃了，而 DragEnter
+            // 又要求指针先精确压进折叠时露在屏内那 7px。两边都卡在"必须先命中 7px"上，
+            // 所以文件几乎拖不上来。按住左键贴着右缘时先不收回，把 46px 留在屏内当落点。
+            if (dragging)
+            {
+                SetDropHover(true);
+                return;
+            }
             SetHover(false);
         }
     }
@@ -645,8 +718,15 @@ internal sealed class DockTabForm : Form
             PaintField(g, path);
         }
 
-        // 图标最后画，且永远是本色：进度只改背景，不改主体。
-        DrawGlyph(g);
+        if (dropHover)
+        {
+            PaintDropTarget(g, path);
+        }
+        else
+        {
+            // 图标最后画，且永远是本色：进度只改背景，不改主体。
+            DrawGlyph(g);
+        }
 
         using (var pen = new Pen(TabBorder, 1f))
         {
@@ -696,6 +776,51 @@ internal sealed class DockTabForm : Form
             g.FillRectangle(core, sliverWidth - coreW - 1, Height - coreTop - coreH, coreW, coreH);
         }
 
+    }
+
+    /// <summary>
+    /// 投放靶：整块翻成浅青，内缩一圈虚线，中间一个向下的箭头。
+    /// 折叠态那条 7px 里没有任何空间表达"这里能放东西"，所以拖拽一开始就得把整块让出来，
+    /// 用固定的形状告诉用户落点在哪、松手会发生什么。
+    /// </summary>
+    private void PaintDropTarget(Graphics g, GraphicsPath path)
+    {
+        var clip = g.Clip;
+        g.SetClip(path, CombineMode.Intersect);
+        using (var back = new SolidBrush(Color.FromArgb(228, 249, 245)))
+        {
+            g.FillRectangle(back, ClientRectangle);
+        }
+        g.Clip = clip;
+
+        var inset = Dpi.Px(scale, 5);
+        var box = new Rectangle(inset, inset, Width - inset * 2 - 1, Height - inset * 2 - 1);
+        using (var pen = new Pen(Accent, Math.Max(1f, 1.3f * scale)))
+        {
+            pen.DashStyle = DashStyle.Custom;
+            pen.DashPattern = new[] { 3f, 2.2f };
+            g.DrawRectangle(pen, box);
+        }
+
+        var cx = box.Left + box.Width / 2f;
+        var top = box.Top + box.Height * 0.24f;
+        var tip = box.Top + box.Height * 0.76f;
+        var half = (float)Dpi.Px(scale, 6);
+        using var brush = new SolidBrush(Accent);
+        using (var stem = new Pen(Accent, Math.Max(2f, 2.4f * scale))
+               {
+                   StartCap = LineCap.Round,
+                   EndCap = LineCap.Round
+               })
+        {
+            g.DrawLine(stem, cx, top, cx, tip - half * 0.9f);
+        }
+        g.FillPolygon(brush, new[]
+        {
+            new PointF(cx - half, tip - half),
+            new PointF(cx + half, tip - half),
+            new PointF(cx, tip)
+        });
     }
 
     /// <summary>

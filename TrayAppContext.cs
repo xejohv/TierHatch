@@ -57,6 +57,7 @@ internal sealed class TrayAppContext : ApplicationContext
     private readonly ToolStripMenuItem peersItem;
     private readonly ToolStripMenuItem shareConnectionItem;
     private readonly ToolStripMenuItem importConnectionItem;
+    private readonly ToolStripMenuItem aboutItem;
     private DateTime lastShareAt = DateTime.MinValue;
     private readonly FileTransferCoordinator fileTransferCoordinator = new();
     private readonly ClipboardMonitor clipboardMonitor;
@@ -171,6 +172,7 @@ internal sealed class TrayAppContext : ApplicationContext
         configureItem = new ToolStripMenuItem(AppText.Text("menu.configure"), null, (_, _) => ShowConfiguration());
         configureItem.Tag = PanelHiddenTag;
         exitItem = new ToolStripMenuItem(AppText.Text("menu.exit"), null, (_, _) => ExitThread());
+        aboutItem = new ToolStripMenuItem($"关于 TierHatch v{AppVersion()}…", null, (_, _) => ShowAbout());
         exitItem.Tag = PanelHiddenTag;
         peersItem = new ToolStripMenuItem(AppText.Text("menu.peers"));
         shareConnectionItem = new ToolStripMenuItem(AppText.Text("menu.shareConnection"), null, (_, _) => ShareConnection());
@@ -657,6 +659,7 @@ internal sealed class TrayAppContext : ApplicationContext
         menu.Items.Add(dockVisibleItem);
         menu.Items.Add(configureItem);
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(aboutItem);
         menu.Items.Add(exitItem);
         return menu;
     }
@@ -865,7 +868,8 @@ internal sealed class TrayAppContext : ApplicationContext
         });
     }
 
-    private static void ShowAbout()
+    /// <summary>程序版本。InformationalVersion 带「+commit」后缀，界面上不显示那一段。</summary>
+    internal static string AppVersion()
     {
         var version = Assembly.GetExecutingAssembly()
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
@@ -876,11 +880,32 @@ internal sealed class TrayAppContext : ApplicationContext
             version = Application.ProductVersion;
         }
 
-        MessageBox.Show(
-            AppText.Format("about.message", AppText.Text("app.name"), version),
-            AppText.Format("about.title", AppText.Text("app.name")),
-            MessageBoxButtons.OK,
-            MessageBoxIcon.Information);
+        var plus = version.IndexOf('+');
+        return plus > 0 ? version[..plus] : version;
+    }
+
+    private void ShowAbout()
+    {
+        var mode = easyTier.EffectiveMode switch
+        {
+            NetworkMode.Builtin => "内置 EasyTier",
+            NetworkMode.External => "复用系统已有组网",
+            _ => "自动判断"
+        };
+
+        var body = string.Join(Environment.NewLine, new[]
+        {
+            "TierHatch",
+            $"程序版本：{AppVersion()}",
+            $"EasyTier 内核：{easyTier.CoreVersion}",
+            $"组网方式：{mode}",
+            $"网络名：{(string.IsNullOrWhiteSpace(easyTier.Config.NetworkName) ? "（未配置）" : easyTier.Config.NetworkName)}",
+            $"本机虚拟 IP：{(string.IsNullOrWhiteSpace(easyTier.Config.Ipv4) ? "（未分配）" : easyTier.Config.Ipv4)}",
+            "",
+            "© 2026 Zhuo Fu"
+        });
+
+        MessageBox.Show(body, "关于 TierHatch", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     private int addressLogCount;
@@ -974,7 +999,7 @@ internal sealed class TrayAppContext : ApplicationContext
         statusItem.Enabled = true;
         statusItem.Text = $"● {AppText.Format("status.prefix", status)}";
         dockTab?.SetStatus(needsSetup || transport is null ? false : peerCount > 0 ? true : null);
-        var tooltip = $"{AppText.Text("app.name")}: {status}";
+        var tooltip = $"{AppText.Text("app.name")} v{AppVersion()}: {status}";
         notifyIcon.Text = tooltip.Length <= 63 ? tooltip : tooltip[..63];
         dockVisibleItem.Checked = !config.HideDockTab;
         statusActionItem.Visible = needsSetup || transport is null;
