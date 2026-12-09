@@ -12,7 +12,7 @@ namespace TierHatch;
 
 internal sealed class ClipboardMonitor : IDisposable
 {
-    private readonly System.Windows.Forms.Timer timer = new() { Interval = 450 };
+    private readonly System.Windows.Forms.Timer timer = new() { Interval = 1000 };
     private string? lastSignature;
 
     /// <summary>接收文件落盘的根目录。</summary>
@@ -26,20 +26,45 @@ internal sealed class ClipboardMonitor : IDisposable
     public event Action<List<string>>? LocalFilesChanged;
     public event Action<string>? LocalSkipped;
 
+    /// <summary>
+    /// 首屏基线不能在构造函数里做。剪贴板一旦被别人攥着（远程桌面、剪贴板同步工具都会），
+    /// 第一次读就会卡在 OLE 上，主线程永远走不到 Application.Run，托盘和悬浮条都起不来，
+    /// 而且那次没返回的 OpenClipboard 会把整个系统的剪贴板锁死——所有程序复制都失败。
+    /// 改成第一次 Tick 时补，卡住也只是跳过一轮。
+    /// </summary>
+    private bool baselinePending = true;
+
+    /// <summary>连续几轮读得异常慢：说明有人在抢，主动把间隔拉长，别硬撞。</summary>
+    private int slowRounds;
+    private bool clipboardBusy;
+    private const int NormalInterval = 1000;
+    private const int BackoffInterval = 3000;
+
     public ClipboardMonitor()
     {
-        // 首屏基线要把"剪贴板里已经有文件/图片"的情况也算进去，
-        // 否则软件一启动就把上次留在剪贴板里的文件当成新复制，对端平白多出一条待接收。
-        var initialFiles = ReadClipboardFiles();
-        if (initialFiles is not null)
-        {
-            lastSignature = "files:" + string.Join("|", initialFiles.Select(path => path + ":" + SafeLength(path)));
-        }
-        else
-        {
-            lastSignature = PeekImageSignature() ?? ReadContent()?.Signature;
-        }
         timer.Tick += (_, _) => Poll();
+    }
+
+    private void CaptureBaseline()
+    {
+        // 剪贴板里已经有文件/图片时也要算进基线，否则软件一启动就把旧内容当成"刚复制"，
+        // 对端平白多出一条待接收。
+        try
+        {
+            var initialFiles = ReadClipboardFiles();
+            if (initialFiles is not null)
+            {
+                lastSignature = "files:" + string.Join("|", initialFiles.Select(path => path + ":" + SafeLength(path)));
+            }
+            else
+            {
+                lastSignature = PeekImageSignature() ?? ReadContent()?.Signature;
+            }
+        }
+        catch
+        {
+            // 拿不到基线就等下一轮，最坏只是多发一次 offer。
+        }
     }
 
     public void Start()
@@ -77,6 +102,7 @@ internal sealed class ClipboardMonitor : IDisposable
         }
         catch (ExternalException)
         {
+            clipboardBusy = true;
             return null;
         }
     }
@@ -102,6 +128,7 @@ internal sealed class ClipboardMonitor : IDisposable
         }
         catch (ExternalException)
         {
+            clipboardBusy = true;
             return null;
         }
     }
@@ -242,6 +269,38 @@ internal sealed class ClipboardMonitor : IDisposable
 
     private void Poll()
     {
+        if (baselinePending)
+        {
+            baselinePending = false;
+            CaptureBaseline();
+            return;
+        }
+
+        // 这轮读得慢说明有人在抢剪贴板（远程桌面、另一个同步工具）。
+        // 慢就退到 3 秒一次，连续三轮快再收回 1 秒——比每 450ms 硬撞要安全得多。
+        var started = Environment.TickCount64;
+        clipboardBusy = false;
+        try
+        {
+            PollCore();
+        }
+        finally
+        {
+            var elapsed = Environment.TickCount64 - started;
+            if (elapsed > 600 || clipboardBusy)
+            {
+                slowRounds = 3;
+                timer.Interval = BackoffInterval;
+            }
+            else if (slowRounds > 0 && --slowRounds == 0)
+            {
+                timer.Interval = NormalInterval;
+            }
+        }
+    }
+
+    private void PollCore()
+    {
         var files = ReadClipboardFiles();
         if (files is not null)
         {
@@ -303,6 +362,7 @@ internal sealed class ClipboardMonitor : IDisposable
         }
         catch (ExternalException)
         {
+            clipboardBusy = true;
             return null;
         }
     }
@@ -387,6 +447,7 @@ internal sealed class ClipboardMonitor : IDisposable
         }
         catch (ExternalException)
         {
+            clipboardBusy = true;
             return null;
         }
     }

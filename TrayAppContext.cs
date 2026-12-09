@@ -3313,8 +3313,19 @@ internal sealed class TrayAppContext : ApplicationContext
         }
 
         var content = ClipboardContent.FromMessage(message);
-        if (content is not null && clipboardMonitor.ApplyContent(content))
+        if (content is null)
         {
+            return;
+        }
+
+        // 这里是网络接收线程，未必是 STA。剪贴板只能在 STA 线程上写，
+        // 直接写会被运行时拒掉（异常还被吞了），表现就是"对端发了，本机粘贴是空的，历史里却有一条"。
+        OnUi(() =>
+        {
+            if (!clipboardMonitor.ApplyContent(content))
+            {
+                return;
+            }
             AddHistory(content);
             if (content.Kind == "files")
             {
@@ -3322,7 +3333,7 @@ internal sealed class TrayAppContext : ApplicationContext
                 UpdateMenu();
                 notifyIcon.ShowBalloonTip(5000, AppText.Text("app.name"), AppText.Text("status.filesReceivedPasteHint"), ToolTipIcon.Info);
             }
-        }
+        });
     }
 
     private void HandleInputMessage(byte[] plaintext)
